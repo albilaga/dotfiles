@@ -38,22 +38,23 @@ _gw_github_repo_path() {
     echo "$1" | sed -E 's|.*github\.com[/:](.*)(\.git)?$|\1|' | sed 's|\.git$||'
 }
 
-# Resolve the default branch (main/master). Mirrors original get_default_branch.
 _gw_get_default_branch() {
-    local remote_url="$1"
-
-    if [[ "$remote_url" == *"github.com"* ]] && _gw_check_gh_cli; then
-        local repo_path=$(_gw_github_repo_path "$remote_url")
-        gh repo view "$repo_path" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null || echo "main"
-    else
-        if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
-            echo "main"
-        elif git ls-remote --exit-code --heads origin master >/dev/null 2>&1; then
-            echo "master"
-        else
-            echo "main"
+    local remote_url="$1" branch
+    if [[ -n "$remote_url" ]]; then
+        branch=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" && $3 == "HEAD" { sub(/^refs\/heads\//, "", $2); print $2 }') || branch=""
+        if [[ -z "$branch" ]]; then
+            branch=$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null) || branch=""
+            branch="${branch#refs/remotes/origin/}"
         fi
     fi
+    if [[ -z "$branch" ]]; then
+        branch=$(git config --get git-town.main-branch 2>/dev/null) || branch=""
+    fi
+    if [[ -z "$branch" ]] && ! git show-ref --verify --quiet refs/heads/main \
+       && git show-ref --verify --quiet refs/heads/master; then
+        branch=master
+    fi
+    print -r -- "${branch:-main}"
 }
 
 # Merged-via-GitHub PR check. Mirrors original is_branch_merged_gh.
@@ -99,7 +100,7 @@ _gw_is_branch_merged() {
     local default_branch="$2"
     local remote_url="$3"
 
-    if [[ "$remote_url" == *"github.com"* ]]; then
+    if _gw_remote_is_github "$remote_url"; then
         _gw_is_merged_gh "$branch" "$default_branch" "$remote_url" && return 0
     fi
     _gw_is_merged_git "$branch" "$default_branch"
@@ -109,7 +110,7 @@ _gw_is_branch_merged() {
 # Bound the walk so stale or cyclic PR metadata cannot loop forever.
 _gw_is_merged_into() {
     local branch="$1" base="$2" remote_url="$3"
-    if [[ "$remote_url" == *"github.com"* ]] && _gw_check_gh_cli quiet; then
+    if _gw_remote_is_github "$remote_url" && _gw_check_gh_cli quiet; then
         local base_ref current="$branch" depth
         for (( depth = 0; depth < 32; depth++ )); do
             # Recreated branches can share a name with an older merged PR.
@@ -120,10 +121,8 @@ _gw_is_merged_into() {
             [[ -z "$base_ref" || "$base_ref" == null || "$base_ref" == "$current" ]] && break
             current="$base_ref"
         done
-        git merge-base --is-ancestor "$branch" "origin/$base" 2>/dev/null
-        return $?
     fi
-    _gw_is_merged_git "$branch" "$base"
+    git merge-base --is-ancestor "$branch" "refs/remotes/origin/$base" 2>/dev/null
 }
 
 # ============================================================================
@@ -175,7 +174,7 @@ git_cleanup_branches() {
         if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             _gw_info "  Branch exists on remote"
 
-            if [[ "$remote_url" == *"github.com"* ]]; then
+            if _gw_remote_is_github "$remote_url"; then
                 if _gw_is_merged_gh "$branch" "$default_branch" "$remote_url"; then
                     _gw_success "  Branch is merged (via GitHub API) - deleting"
                     git branch -D "$branch"
@@ -245,25 +244,15 @@ git_auto_cleanup() {
 #   gws                      fzf-switch between worktrees
 #   gwrm                     fzf-remove a worktree (protects main/current/dirty)
 #   gwclean                  remove MERGED worktrees, delete branches, prune
+#   gwparent [branch]        resolve a branch's immediate parent
 #   gwsync                   sync a worktree's branch with its parent chain
 #
-# Stacking backend (_gw_stack_backend): GitHub remote + the gh-stack extension
-# -> "ghstack"; else git-town -> "town"; else "plain". Override with
-# GIT_WORKTREE_STACK=auto|ghstack|town|plain. It picks how a stacked branch is
-# created and how gwsync integrates its parent:
-#   town     `git town append` creates the branch; `git town sync`, run inside
-#            each worktree bottom-up, integrates it (merge, per git-town's
-#            sync-feature-strategy) and pushes.
-#   ghstack  plain branch creation + our own rebase cascade, one worktree at a
-#            time, then `gwsync --link` publishes the chain via `gh stack link`.
-#            `gh stack add|sync|rebase` are NOT usable here: they keep state in
-#            the per-worktree $GIT_DIR (so each worktree sees a different stack)
-#            and cascade with `git checkout`, which aborts on the first branch
-#            that lives in another worktree. `link` needs neither.
-#   plain    rebase onto the parent, push per worktree.
-# Lineage is always stored in git-town's `git-town-branch.<b>.parent` config key
-# -- plain git config, shared by every worktree -- so gwl, gwsync and git-town
-# itself all agree on the chain.
+# GIT_WORKTREE_STACK=auto|ghstack|town|plain selects how to integrate parents:
+#   town           git town sync in each worktree, in parent-first order.
+#   ghstack/plain  our own worktree-safe rebase cascade. gh stack link publishes
+#                  GitHub PRs without checking out branches in other worktrees.
+# The parent resolver is independent of the backend. Known lineage is stored in
+# git-town-branch.<branch>.parent, shared by all worktrees.
 # ============================================================================
 
 # --- internals -------------------------------------------------------------
@@ -373,7 +362,9 @@ _gw_list_tsv() {
         [[ "$wtpath" == "$current_top" ]] && annotated="${annotated:+$annotated,}current"
         _gw_is_dirty "$wtpath"            && annotated="${annotated:+$annotated,}dirty"
         parent=""
-        [[ -n "${_GW_WT_BRANCH[$i]}" ]] && parent="$(_gw_parent_hint "${_GW_WT_BRANCH[$i]}")"
+        if [[ -n "${_GW_WT_BRANCH[$i]}" ]]; then
+            parent=$(_gw_recorded_parent "${_GW_WT_BRANCH[$i]}" "" 2>/dev/null) || parent=unknown
+        fi
         printf '%s\t%s\t%s\t%s\t%s\n' "$wtpath" "$branch" "${head:0:9}" "${annotated:--}" "${parent:--}"
     done
 }
@@ -412,39 +403,19 @@ _gw_resolve_start_point() {
     return 1
 }
 
-# Register a Git Town parent (stacking) for the freshly-created child branch
-# checked out in worktree $1. Uses the official `git town set-parent` when
-# git-town is installed; falls back to git-town's lineage config key if that
-# errors (e.g. the repo isn't git-town-configured). No-op + hint when git-town
-# is absent -- the branch is still physically stacked on the parent either way.
-_gw_set_town_parent() {
-    local wt="$1" child="$2" parent="$3"
-    if ! command -v git-town >/dev/null 2>&1; then
-        _gw_warning "git-town not installed; '$child' is stacked on '$parent' but lineage was not registered."
-        return 0
-    fi
-    if git -C "$wt" town set-parent "$parent" --non-interactive >/dev/null 2>&1; then
-        _gw_success "git town: '$child' is now a child of '$parent'"
-    elif git -C "$wt" config "git-town-branch.${child}.parent" "$parent" >/dev/null 2>&1; then
-        _gw_success "git town: set parent of '$child' -> '$parent' (via config)"
-    else
-        _gw_warning "Could not register git town parent for '$child' (stacked on '$parent' regardless)."
-    fi
-}
-
 # --- stacking backend detection --------------------------------------------
 
 # True when origin lives on github.com ($1 = optional pre-fetched remote URL).
 _gw_remote_is_github() {
     local url="${1-}"
     [[ -z "$url" ]] && url=$(git remote get-url origin 2>/dev/null || echo "")
-    [[ "$url" == *github.com* ]]
+    local github_url='^((https?|git)://|ssh://([^/@]+@)?)github\.com/|^([^/@:]+@)?github\.com:'
+    [[ "$url" =~ "$github_url" ]]
 }
 
-# gh + the github/gh-stack extension. Memoized: `gh extension list` shells out,
-# and this is called once per row in the worktree listing.
+# gh + the github/gh-stack extension.
 _gw_has_ghstack() {
-    if [[ -z "$_GW_HAS_GHSTACK" ]]; then
+    if [[ -z "${_GW_HAS_GHSTACK-}" ]]; then
         _GW_HAS_GHSTACK=no
         if [[ -x "${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/gh-stack/gh-stack" ]]; then
             _GW_HAS_GHSTACK=yes
@@ -457,118 +428,199 @@ _gw_has_ghstack() {
 
 _gw_has_town() { command -v git-town >/dev/null 2>&1; }
 
-# Which tool creates stacked branches and drives sync, echoed as one word:
-#   ghstack | town | plain
-# On GitHub we prefer GitHub's own stacked PRs (gh stack) so the PR chain is
-# real on github.com; anywhere else git-town owns lineage. GIT_WORKTREE_STACK
-# forces a choice (auto|ghstack|town|plain) and falls back with a warning when
-# the requested tool is missing.
 _gw_stack_backend() {
     case "${GIT_WORKTREE_STACK:-auto}" in
-        ghstack)
-            _gw_has_ghstack && { echo ghstack; return 0; }
-            _gw_warning "GIT_WORKTREE_STACK=ghstack but 'gh stack' is not installed."
-            ;;
-        town)
-            _gw_has_town && { echo town; return 0; }
-            _gw_warning "GIT_WORKTREE_STACK=town but git-town is not installed."
-            ;;
-        plain)
-            echo plain
-            return 0
-            ;;
+        ghstack) _gw_has_ghstack && { print ghstack; return 0; } ;;
+        town)    _gw_has_town && { print town; return 0; } ;;
+        plain)   print plain; return 0 ;;
+        auto)
+            if _gw_remote_is_github && _gw_has_ghstack && _gw_ghstack_state >/dev/null; then
+                print ghstack
+            elif _gw_has_town && { git config --get git-town.main-branch >/dev/null \
+                || [[ -f "$(git rev-parse --show-toplevel)/.git-town.toml" ]]; }; then
+                print town
+            elif _gw_remote_is_github && _gw_has_ghstack; then
+                print ghstack
+            elif _gw_has_town; then
+                print town
+            else
+                print plain
+            fi
+            return 0 ;;
     esac
-    if _gw_remote_is_github && _gw_has_ghstack; then echo ghstack; return 0; fi
-    _gw_has_town && { echo town; return 0; }
-    echo plain
+    _gw_error "Unavailable or unknown GIT_WORKTREE_STACK backend: $GIT_WORKTREE_STACK"
+    return 1
 }
 
 # --- lineage (who is this branch stacked on?) -------------------------------
 
-# gh-stack stores each stack in $GIT_DIR/gh-stack -- and for a linked worktree
-# $GIT_DIR is .git/worktrees/<name>, NOT the shared common dir. A stack created
-# by `gh stack` in one worktree is therefore invisible from every other one
-# (verified: `gh stack add` run from two sibling worktrees produced two disjoint
-# stacks). We only ever READ it, as a hint, and offline -- unlike `gh stack
-# view`, which needs the API. Check this worktree's git dir, then the repo's.
+# Current gh-stack shares its catalog; older versions wrote to the owning worktree.
 _gw_ghstack_state() {
-    local -a dirs
-    local d top
-    top="$(git rev-parse --show-toplevel 2>/dev/null)"
-    dirs=( "$(git rev-parse --absolute-git-dir 2>/dev/null)"
-           "$(git rev-parse --git-common-dir 2>/dev/null)" )
-    for d in "${dirs[@]}"; do
-        [[ -z "$d" ]] && continue
-        [[ "$d" != /* ]] && d="$top/$d"
-        [[ -f "$d/gh-stack" ]] && { echo "$d/gh-stack"; return 0; }
+    local branch="${1-}" file owner
+    local -a files
+    files=("$(git rev-parse --path-format=absolute --git-common-dir)/gh-stack"
+           "$(git rev-parse --absolute-git-dir)/gh-stack")
+    if [[ -n "$branch" ]]; then
+        owner=$(_gw_worktree_of_branch "$branch") || owner=""
+        if [[ -n "$owner" ]]; then
+            files+=("$(git -C "$owner" rev-parse --absolute-git-dir)/gh-stack")
+        fi
+    fi
+    for file in "${(@u)files}"; do
+        [[ -f "$file" ]] || continue
+        if jq -e --arg b "$branch" 'any(.stacks[].branches[]; $b == "" or .branch == $b)' \
+            "$file" >/dev/null 2>&1; then
+            print -r -- "$file"
+            return 0
+        fi
     done
     return 1
 }
 
-# Print the whole gh-stack chain containing $1, trunk first, one branch per
-# line. Returns 1 when there is no state file, no jq, or $1 is in no stack.
-_gw_ghstack_chain() {
-    local branch="$1" state
-    state="$(_gw_ghstack_state)" || return 1
-    if ! command -v jq >/dev/null 2>&1; then
-        _gw_warning "jq not installed; cannot read gh-stack lineage (brew install jq)."
-        return 1
+_gw_recorded_parent() {
+    local branch="$1" remote_url="$2" file shared gh_parent
+    local -a chain
+    shared=$(git config --get "git-town-branch.$branch.parent" 2>/dev/null) || shared=""
+    file=$(_gw_ghstack_state "$branch") || file=""
+    if [[ -n "$file" ]]; then
+        chain=( "${(f)$(jq -r --arg b "$branch" '
+            .stacks[] | select(any(.branches[]; .branch == $b))
+            | [.trunk.branch] + [.branches[].branch]
+            | .[0:index($b)][]' "$file")}" )
+        gh_parent="${chain[-1]-}"
     fi
-    local out
-    out="$(jq -r --arg b "$branch" '
-        .stacks[]
-        | select([.branches[].branch] | index($b))
-        | [.trunk.branch] + [.branches[].branch]
-        | .[]' "$state" 2>/dev/null)"
-    [[ -z "$out" ]] && return 1
-    echo "$out"
-}
 
-# Cheap, OFFLINE parent lookup used for display: gh-stack's state file first,
-# then git-town's lineage config. Deliberately does not resolve the default
-# branch (that can hit the GitHub API) so listing worktrees stays instant.
-_gw_parent_hint() {
-    local branch="$1" prev="" b
-    while IFS= read -r b; do
-        [[ "$b" == "$branch" ]] && { echo "$prev"; return 0; }
-        prev="$b"
-    done < <(_gw_ghstack_chain "$branch" 2>/dev/null)
-    git config "git-town-branch.${branch}.parent" 2>/dev/null
-}
-
-# Ancestry of $1 from the trunk down to $1 itself, one branch per line, trunk
-# first. $2 = backend, $3 = default branch. gh-stack's state file wins when it
-# knows the branch; otherwise walk git-town's lineage keys, and if nothing is
-# recorded assume the branch sits directly on the default branch.
-_gw_branch_chain() {
-    local branch="$1" backend="$2" default_branch="$3"
-    local -a chain full
-    local b cur parent depth
-
-    if [[ "$backend" == ghstack ]]; then
-        full=( ${(f)"$(_gw_ghstack_chain "$branch")"} )
-        if (( ${#full} )); then
-            for b in "${full[@]}"; do
-                chain+=("$b")
-                [[ "$b" == "$branch" ]] && break
+    if [[ -n "$shared" && -n "$gh_parent" && "$shared" != "$gh_parent" ]]; then
+        # Sync still needs the old fork point when the gh-stack parent already landed.
+        local ancestor
+        if [[ -n "$remote_url" && "${chain[(Ie)$shared]}" != 0 ]]; then
+            for ancestor in "${chain[@]:0:$(( $#chain - 1 ))}"; do
+                if _gw_is_merged_into "$gh_parent" "$ancestor" "$remote_url"; then
+                    print -r -- "$gh_parent"
+                    return 0
+                fi
             done
-            print -l -- "${chain[@]}"
+        fi
+        _gw_error "Conflicting parents for '$branch': shared config says '$shared', gh-stack says '$gh_parent'."
+        return 2
+    fi
+
+    [[ -n "$shared" || -n "$gh_parent" ]] || return 1
+    print -r -- "${shared:-$gh_parent}"
+}
+
+_gw_infer_parent() {
+    local branch="$1" default_branch="$2" head default_tip fork created
+    head=$(git rev-parse --verify "refs/heads/$branch" 2>/dev/null) \
+        || head=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null) || return 1
+    created=$(git reflog show --format=%gs "refs/heads/$branch" 2>/dev/null | tail -n 1)
+    if [[ "$created" == "branch: Created from "* ]]; then
+        created="${created#branch: Created from }"
+        created="${created#refs/heads/}"
+        created="${created#refs/remotes/origin/}"
+        created="${created#origin/}"
+        if [[ "$created" != HEAD && "$created" != "$branch" ]] \
+           && { git show-ref --verify --quiet "refs/heads/$created" \
+               || git show-ref --verify --quiet "refs/remotes/origin/$created"; }; then
+            print -r -- "$created"
             return 0
         fi
     fi
 
-    cur="$branch"; depth=0
-    while [[ -n "$cur" ]] && (( depth++ < 32 )); do
-        chain=("$cur" "${chain[@]}")
-        [[ "$cur" == "$default_branch" ]] && break
-        parent="$(git config "git-town-branch.${cur}.parent" 2>/dev/null)"
-        if [[ -z "$parent" ]]; then
-            [[ "${chain[1]}" != "$default_branch" ]] && chain=("$default_branch" "${chain[@]}")
-            break
+    default_tip=$(git rev-parse --verify "refs/remotes/origin/$default_branch" 2>/dev/null) \
+        || default_tip=$(git rev-parse --verify "refs/heads/$default_branch" 2>/dev/null) || return 1
+    fork=$(git merge-base "$default_tip" "$head") || return 1
+
+    local refs ref name tip common best="$fork" closest="$default_branch" exact=1 ambiguous=0
+    refs=$(git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes/origin) || return 1
+    while read -r ref tip; do
+        name="${ref#refs/heads/}"
+        name="${name#refs/remotes/origin/}"
+        [[ "$name" != HEAD && "$name" != "$branch" && "$name" != "$default_branch" ]] || continue
+        [[ "$tip" != "$head" || "$head" == "$fork" ]] || return 1
+        common=$(git merge-base "$head" "$tip") || continue
+        [[ "$common" != "$fork" && "$common" != "$head" ]] || continue
+        if [[ "$common" == "$best" ]]; then
+            if [[ "$name" != "$closest" ]]; then
+                ambiguous=1
+            elif [[ "$common" == "$tip" ]]; then
+                exact=1
+            fi
+        elif git merge-base --is-ancestor "$best" "$common"; then
+            best="$common"
+            closest="$name"
+            exact=0
+            [[ "$common" == "$tip" ]] && exact=1
+            ambiguous=0
+        elif ! git merge-base --is-ancestor "$common" "$best"; then
+            return 1
         fi
-        cur="$parent"
+    done <<< "$refs"
+
+    (( exact && ! ambiguous )) || return 1
+    print -r -- "$closest"
+}
+
+_gw_resolve_parent() {
+    local branch="$1" default_branch="$2" remote_url="$3" parent rc
+    if parent=$(_gw_recorded_parent "$branch" "$remote_url"); then
+        print -r -- "$parent"
+        return 0
+    else
+        rc=$?
+        (( rc == 1 )) || return 1
+    fi
+    if _gw_remote_is_github "$remote_url" && _gw_check_gh_cli quiet; then
+        parent=$(gh pr list --repo "$(_gw_github_repo_path "$remote_url")" \
+            --head "$branch" --state open --json baseRefName,isCrossRepository \
+            --jq 'map(select(.isCrossRepository == false) | .baseRefName) | unique[]' 2>/dev/null) || parent=""
+        if [[ "$parent" == *$'\n'* ]]; then
+            _gw_error "Multiple open PR bases for '$branch'; confirm its parent before syncing."
+            return 1
+        elif [[ -n "$parent" ]]; then
+            print -r -- "$parent"
+            return 0
+        fi
+    fi
+    if _gw_infer_parent "$branch" "$default_branch"; then
+        return 0
+    fi
+    _gw_error "Cannot infer the parent of '$branch'. Confirm it and record it in git-town-branch.$branch.parent."
+    return 1
+}
+
+# Trunk first. Abort before sync if a link is unknown or cyclic.
+_gw_branch_chain() {
+    local branch="$1" default_branch="$2" remote_url="$3" parent
+    local -a chain
+    while [[ "$branch" != "$default_branch" ]]; do
+        if (( ${chain[(Ie)$branch]} )); then
+            _gw_error "Cycle in branch lineage at '$branch'."
+            return 1
+        fi
+        chain=("$branch" "${chain[@]}")
+        parent=$(_gw_resolve_parent "$branch" "$default_branch" "$remote_url") || return 1
+        if [[ "$parent" == -* ]] || ! git check-ref-format "refs/heads/$parent"; then
+            _gw_error "Invalid parent '$parent' for '$branch'."
+            return 1
+        fi
+        branch="$parent"
     done
-    print -l -- "${chain[@]}"
+    print -l -- "$default_branch" "${chain[@]}"
+}
+
+git_worktree_parent() {
+    local branch="${1-}" remote_url default_branch chain
+    _gw_in_repo || { _gw_error "Not in a git repository!"; return 1; }
+    [[ -n "$branch" ]] || branch=$(git branch --show-current)
+    [[ -n "$branch" ]] || { _gw_error "Detached HEAD; specify a branch."; return 1; }
+    remote_url=$(git remote get-url origin 2>/dev/null) || remote_url=""
+    default_branch=$(_gw_get_default_branch "$remote_url")
+    [[ "$branch" != "$default_branch" ]] || { _gw_error "'$branch' has no parent; it is the default branch."; return 1; }
+    chain=$(_gw_branch_chain "$branch" "$default_branch" "$remote_url") || return 1
+    local -a branches
+    branches=( "${(f)chain}" )
+    print -r -- "${branches[-2]}"
 }
 
 # --- worktree-safe ref plumbing --------------------------------------------
@@ -652,62 +704,6 @@ _gw_drop_lineage() {
             && _gw_info "  re-parented '$child' -> '$grandparent'"
     done
     git config --remove-section "git-town-branch.${gone}" >/dev/null 2>&1
-}
-
-# Create $2 as a child of $3 IN THE CURRENT WORKTREE using the stacking tool, so
-# the tool records lineage itself, then put this worktree back on the parent.
-# The caller then attaches the (now free) child branch to its own worktree.
-# $4 = default branch (used to seed missing lineage).
-#
-# Return 2 = "declined, create it plainly": the caller falls back to
-# `git worktree add -b` + _gw_set_lineage. That happens when
-#   - the worktree is dirty (the tool would check the new branch out here and
-#     drag your uncommitted work onto it), or
-#   - the backend is ghstack/plain. gh-stack is deliberately NOT used to create
-#     branches: it keeps its stack in the per-worktree $GIT_DIR, so one
-#     `gh stack add` per worktree yields a pile of disjoint two-branch stacks
-#     instead of one chain. GitHub's side of the stack is published later from
-#     the full chain with `gwsync --link` (`gh stack link`), which is what
-#     gh-stack itself recommends for externally-managed branches.
-_gw_stack_create_branch() {
-    local backend="$1" child="$2" parent="$3" default_branch="$4"
-
-    [[ "$backend" == town ]] || return 2
-
-    if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
-        _gw_warning "Uncommitted changes here; skipping $backend stacking to leave them on '$parent'."
-        return 2
-    fi
-
-    case "$backend" in
-        town)
-            # `git town append` aborts with "cannot determine parent branch for
-            # <parent>" when the PARENT's own lineage is unrecorded and it can't
-            # prompt. Seed it from the default branch (branches created by gwa
-            # off main already have this; ones you made by hand may not).
-            if [[ "$parent" != "$default_branch" && -z "$(git config "git-town-branch.${parent}.parent" 2>/dev/null)" ]]; then
-                _gw_info "git town: recording '$parent' as a child of '$default_branch'"
-                git config "git-town-branch.${parent}.parent" "$default_branch"
-            fi
-            _gw_info "git town: appending '$child' on top of '$parent'"
-            # --no-sync/--no-push keep this purely local (create branch + record
-            # lineage). Syncing and pushing are gwsync's job, and town's own sync
-            # cannot touch ancestors that live in other worktrees anyway.
-            if ! git town append "$child" --no-sync --no-push --non-interactive >/dev/null 2>&1; then
-                _gw_error "git town append failed (is git-town.main-branch configured?)."
-                return 1
-            fi
-            ;;
-        *)
-            return 2
-            ;;
-    esac
-
-    if ! git switch --quiet "$parent" 2>/dev/null; then
-        _gw_error "Created '$child' but could not switch this worktree back to '$parent'."
-        return 1
-    fi
-    return 0
 }
 
 # Rex switches tabs, not this shell's directory; failures must never block Git.
@@ -837,60 +833,28 @@ git_worktree_add() {
         git worktree add -b "$branch" "$wt_path" "origin/$branch" || { _gw_error "git worktree add failed."; return 1; }
         git -C "$wt_path" branch --set-upstream-to="origin/$branch" "$branch" >/dev/null 2>&1
     else
-        # New branch. Decide the start point:
-        #   - explicit base-ref             -> branch off it (prefer origin/<ref>)
-        #   - no base-ref, on a feature br  -> STACK on the current branch, via
-        #                                      the detected backend (gh stack add
-        #                                      / git town append) so the tool owns
-        #                                      the lineage; based on its LOCAL tip
-        #   - no base-ref, on default/detached -> branch off fresh origin/<default>
-        local start_point stack_parent="" backend rc
+        local start_point lineage_parent=""
         if [[ -n "$base_ref" ]]; then
             start_point="$(_gw_resolve_start_point "$base_ref" "$remote_url")" \
                 || { _gw_error "Base ref '$base_ref' not found locally or on origin."; return 1; }
-        elif [[ -n "$current_branch" && "$current_branch" != "$default_branch" \
-                && "$current_branch" != "main" && "$current_branch" != "master" ]]; then
-            # Stack: base the child on the current branch's LOCAL tip (it may
-            # carry unpushed work) and record lineage afterwards.
+            lineage_parent="${start_point#origin/}"
+            if ! git show-ref --verify --quiet "refs/heads/$lineage_parent" \
+               && ! git show-ref --verify --quiet "refs/remotes/origin/$lineage_parent"; then
+                lineage_parent=""
+            fi
+        elif [[ -n "$current_branch" && "$current_branch" != "$default_branch" ]]; then
             start_point="$current_branch"
-            stack_parent="$current_branch"
+            lineage_parent="$current_branch"
         else
             start_point="$(_gw_resolve_start_point "$default_branch" "$remote_url")" \
                 || { _gw_error "Base ref '$default_branch' not found locally or on origin."; return 1; }
+            lineage_parent="$default_branch"
         fi
 
-        backend="$(_gw_stack_backend)"
-        rc=2
-        if [[ -n "$stack_parent" && "$backend" != plain ]]; then
-            # Let the stacking tool create the branch here, then hand this
-            # worktree back to the parent; rc=2 means "declined, do it plainly".
-            _gw_stack_create_branch "$backend" "$branch" "$stack_parent" "$default_branch"; rc=$?
-            (( rc == 1 )) && return 1
-        fi
-
-        if (( rc == 0 )); then
-            _gw_info "Attaching stacked branch '$branch' at: $wt_path"
-            git worktree add "$wt_path" "$branch" \
-                || { _gw_error "git worktree add failed."; return 1; }
-        else
-            if [[ -n "$stack_parent" ]]; then
-                _gw_info "Stacking new branch '$branch' on '$stack_parent' at: $wt_path"
-            else
-                _gw_info "Creating new branch '$branch' from '$start_point' at: $wt_path"
-            fi
-            git worktree add -b "$branch" "$wt_path" "$start_point" \
-                || { _gw_error "git worktree add failed."; return 1; }
-            local lineage_parent="$stack_parent"
-            # Root of a new stack: record it against the default branch too, so
-            # a later append / gwsync knows where this chain terminates.
-            [[ -z "$lineage_parent" && -z "$base_ref" ]] && lineage_parent="$default_branch"
-            if [[ -n "$lineage_parent" ]]; then
-                if _gw_has_town; then
-                    _gw_set_town_parent "$wt_path" "$branch" "$lineage_parent"
-                else
-                    _gw_set_lineage "$branch" "$lineage_parent"
-                fi
-            fi
+        _gw_info "Creating new branch '$branch' from '$start_point' at: $wt_path"
+        git worktree add -b "$branch" "$wt_path" "$start_point" || return 1
+        if [[ -n "$lineage_parent" ]]; then
+            _gw_set_lineage "$branch" "$lineage_parent" || return 1
         fi
     fi
 
@@ -1146,10 +1110,10 @@ EOF
     local remote_url default_branch backend
     remote_url=$(git remote get-url origin 2>/dev/null || echo "")
     default_branch=$(_gw_get_default_branch "$remote_url")
-    backend="$(_gw_stack_backend)"
+    backend="$(_gw_stack_backend)" || return 1
     if [[ -n "$reviewed_file" ]]; then
-        if (( all || dry || ! do_push )) || [[ "$backend" != ghstack || -z "$remote_url" ]]; then
-            _gw_error "--link-reviewed requires origin and ghstack; do not combine it with --all, --dry-run, or --no-push."
+        if (( all || dry || ! do_push )) || [[ -z "$remote_url" ]] || ! _gw_has_ghstack; then
+            _gw_error "--link-reviewed requires origin and the gh-stack extension; do not combine it with --all, --dry-run, or --no-push."
             return 1
         fi
         do_push=0
@@ -1158,23 +1122,17 @@ EOF
 
     _gw_info "Backend: $backend   Default branch: $default_branch   Strategy: $strategy"
 
-    # git-town hard-errors ("no main branch configured") the moment it runs
-    # without a terminal to prompt on, so adopt the branch we just resolved.
-    if [[ "$backend" == town && -z "$(git config git-town.main-branch 2>/dev/null)" ]]; then
-        (( dry )) || git config git-town.main-branch "$default_branch"
-        _gw_info "Set git-town.main-branch=$default_branch for this repo."
+    local -a town_config
+    if [[ "$backend" == town ]] && ! git config --get git-town.main-branch >/dev/null 2>&1 \
+       && [[ ! -f "$(git rev-parse --show-toplevel)/.git-town.toml" ]]; then
+        town_config=(-c "git-town.main-branch=$default_branch")
     fi
 
     if (( dry )); then
         _gw_info "(dry run - nothing will be changed)"
-    else
+    elif [[ -n "$remote_url" ]]; then
         _gw_info "Fetching..."
-        if [[ -n "$reviewed_file" ]]; then
-            git fetch --prune origin || return 1
-        else
-            git fetch --prune >/dev/null 2>&1 || _gw_warning "git fetch failed"
-        fi
-        _gw_ff_branch "$default_branch"
+        git fetch --quiet --prune origin || return 1
     fi
 
     # Which branches are we responsible for?
@@ -1212,21 +1170,31 @@ EOF
 
     # Flatten every target's chain into one bottom-up queue. Chains are emitted
     # trunk-first, so first-seen wins => a parent always precedes its children.
-    local -a queue seen
-    local t b
+    local -a queue chain
+    local -A parents
+    local t b resolved parent i
     for t in "${targets[@]}"; do
-        for b in ${(f)"$(_gw_branch_chain "$t" "$backend" "$default_branch")"}; do
-            [[ "$b" == "$default_branch" ]] && continue
-            (( ${seen[(Ie)$b]} )) && continue
-            seen+=("$b")
+        resolved=$(_gw_branch_chain "$t" "$default_branch" "$remote_url") || return 1
+        chain=( "${(f)resolved}" )
+        for (( i = 2; i <= $#chain; i++ )); do
+            b="${chain[$i]}"
+            parent="${chain[$(( i - 1 ))]}"
+            if [[ -n "${parents[$b]-}" ]]; then
+                if [[ "${parents[$b]}" != "$parent" ]]; then
+                    _gw_error "Parent of '$b' changed while planning; retry after confirming its lineage."
+                    return 1
+                fi
+                continue
+            fi
+            parents[$b]="$parent"
             queue+=("$b")
         done
     done
+    (( dry )) || _gw_ff_branch "$default_branch"
 
     # Keep old parent tips across conflicts: later children still contain the
     # pre-rebase history, even when sync resumes in a new shell.
     local base_ref old_parent old_tip rebase_dir wt
-    local -a base_chain
     if [[ "$strategy" == rebase && "$backend" != town ]] && (( ! dry )); then
         # Rebasing detaches HEAD, so branch-to-worktree lookup cannot find its owner.
         _gw_parse_worktrees
@@ -1239,8 +1207,7 @@ EOF
             done
         done
         for b in "${queue[@]}"; do
-            base_chain=( ${(f)"$(_gw_branch_chain "$b" "$backend" "$default_branch")"} )
-            old_parent="${base_chain[-2]}"
+            old_parent="${parents[$b]}"
             [[ -z "$old_parent" || "$old_parent" == "$default_branch" ]] && continue
             base_ref="refs/gwsync/bases/$b"
             if ! git rev-parse --verify --quiet "$base_ref" >/dev/null; then
@@ -1256,14 +1223,18 @@ EOF
     fi
 
     local -a active_queue
-    local failed=0 synced=0 skipped=0 parent target rebase_from
+    local failed=0 synced=0 skipped=0 target rebase_from ancestor
     for b in "${queue[@]}"; do
         rebase_from=""
-        wt="$(_gw_worktree_of_branch "$b")"
-        local -a chain
-        chain=( ${(f)"$(_gw_branch_chain "$b" "$backend" "$default_branch")"} )
-        parent="${chain[-2]}"
-        [[ -z "$parent" ]] && parent="$default_branch"
+        wt="$(_gw_worktree_of_branch "$b")" || wt=""
+        parent="${parents[$b]}"
+        chain=("$b")
+        ancestor="$parent"
+        while [[ "$ancestor" != "$default_branch" ]]; do
+            chain=("$ancestor" "${chain[@]}")
+            ancestor="${parents[$ancestor]}"
+        done
+        chain=("$default_branch" "${chain[@]}")
 
         echo >&2
         _gw_info "${_GW_CYAN}${b}${_GW_NC} <- ${_GW_CYAN}${parent}${_GW_NC}"
@@ -1275,6 +1246,9 @@ EOF
             continue
         fi
         active_queue+=("$b")
+        if (( ! dry )) && ! git config --get "git-town-branch.$b.parent" >/dev/null; then
+            _gw_set_lineage "$b" "$parent" || return 1
+        fi
 
         if [[ -z "$wt" ]]; then
             _gw_info "  no worktree for '$b'; fast-forwarding from origin only"
@@ -1327,7 +1301,7 @@ EOF
                     # Deleted parent refs can still have a saved rebase boundary.
                     rebase_from="refs/gwsync/bases/$b"
                     if ! git rev-parse --verify --quiet "$rebase_from^{commit}" >/dev/null; then
-                        state="$(_gw_ghstack_state)" || state=""
+                        state="$(_gw_ghstack_state "$b")" || state=""
                         if [[ -n "$state" ]]; then
                             boundary=$(jq -r --arg b "$b" '.stacks[].branches[] | select(.branch == $b) | .base // empty' "$state" 2>/dev/null)
                         fi
@@ -1363,20 +1337,18 @@ EOF
                     if [[ "$strategy" == rebase && "$backend" != town ]]; then
                         git update-ref "refs/gwsync/bases/$b" "$(git rev-parse "$rebase_from^{commit}")" || return 1
                     fi
-                    git config "git-town-branch.$b.parent" "$parent"
+                    git config "git-town-branch.$b.parent" "$parent" || return 1
+                    parents[$b]="$parent"
                     # Remove the collapsed ancestors, not the new parent.
-                    # Only this worktree's visible state is updated; siblings repair on sync.
-                    if [[ "$backend" == ghstack ]]; then
-                        state="$(_gw_ghstack_state)" || state=""
-                        if [[ -n "$state" ]] && command -v jq >/dev/null 2>&1; then
-                            tmp=$(mktemp)
-                            if jq --argjson gone "$(printf '%s\n' "${chain[@]:$up:$(( pi - up ))}" | jq -Rsc 'split("\n")[:-1]')" \
-                                '.stacks |= map((.branches |= map(select(.branch as $b | $gone | index($b) | not))) | select((.branches | length) > 0))' \
-                                "$state" > "$tmp" 2>/dev/null && mv "$tmp" "$state"; then
-                                _gw_info "  gh-stack state: dropped merged '$rebase_from'"
-                            else
-                                rm -f "$tmp"
-                            fi
+                    state="$(_gw_ghstack_state "$b")" || state=""
+                    if [[ -n "$state" ]]; then
+                        tmp=$(mktemp)
+                        if jq --argjson gone "$(printf '%s\n' "${chain[@]:$up:$(( pi - up ))}" | jq -Rsc 'split("\n")[:-1]')" \
+                            '.stacks |= map((.branches |= map(select(.branch as $b | $gone | index($b) | not))) | select((.branches | length) > 0))' \
+                            "$state" > "$tmp" 2>/dev/null && mv "$tmp" "$state"; then
+                            _gw_info "  gh-stack state: dropped merged '$rebase_from'"
+                        else
+                            rm -f "$tmp"
                         fi
                     fi
                 fi
@@ -1396,7 +1368,7 @@ EOF
             # (its own strategy, proposal/lineage updates, push).
             local -a town_args=(sync --non-interactive)
             (( do_push )) || town_args+=(--no-push)
-            if git -C "$wt" town "${town_args[@]}"; then
+            if git -C "$wt" "${town_config[@]}" town "${town_args[@]}"; then
                 _gw_success "  synced $b"
                 (( synced++ ))
             else
@@ -1470,7 +1442,7 @@ EOF
         local tip remote_base
         publish_chain=("$default_branch" "${active_queue[@]}")
         if (( ${#active_queue} < 2 )) \
-           || [[ "$(_gw_branch_chain "$cur" "$backend" "$default_branch")" != "${(F)publish_chain}" ]]; then
+           || [[ "$(_gw_branch_chain "$cur" "$default_branch" "$remote_url")" != "${(F)publish_chain}" ]]; then
             _gw_error "Stack lineage changed or has fewer than two layers; nothing pushed. Review and test again."
             return 1
         fi
@@ -1517,6 +1489,7 @@ alias gws='git_worktree_switch'       # fzf worktree switch
 alias gwrm='git_worktree_remove'      # fzf remove (safe)
 alias gwclean='git_worktree_cleanup'  # remove merged worktrees + prune
 alias gwsync='git_worktree_sync'      # sync chain with parent/main (-a = all)
+alias gwparent='git_worktree_parent'  # resolve immediate parent of a branch
 
 
 alias gst='git status'

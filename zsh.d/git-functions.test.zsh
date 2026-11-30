@@ -240,7 +240,7 @@ for recovery in stack reflog missing partial; do
     GIT_WORKTREE_STACK=ghstack git_worktree_sync --dry-run --no-push || exit 1
     cmp "$state" "$tmp/state-before"
     GIT_WORKTREE_STACK=ghstack git_worktree_sync --no-push || exit 1
-    [[ "$(_gw_branch_chain leaf ghstack main)" == "$expected_chain" ]]
+    [[ "$(_gw_branch_chain leaf main https://github.com/test/merged.git)" == "$expected_chain" ]]
     [[ "$(git config git-town-branch.leaf.parent)" == "$new_parent" ]]
     git merge-base --is-ancestor "$new_parent" leaf
     [[ "$(git rev-list --count "$new_parent..leaf")" == 1 ]]
@@ -358,3 +358,83 @@ print 'gwsync recreated branch merge detection: ok'
     [[ "$(git ls-remote origin refs/heads/bottom refs/heads/top)" == "$remote_heads" ]]
 )
 print 'gwsync reviewed stack publication: ok'
+
+(
+    git init --bare --initial-branch=release "$tmp/lineage-origin.git" >/dev/null
+    git init --initial-branch=release "$tmp/lineage" >/dev/null
+    cd "$tmp/lineage"
+    git config user.name 'Worktree Test'
+    git config user.email 'worktree-test@example.invalid'
+    git remote add origin "$tmp/lineage-origin.git"
+    git commit --allow-empty -qm release
+    git push -qu origin release
+    git switch -qc foundation release
+    git commit --allow-empty -qm foundation
+    git push -qu origin foundation
+    git switch -qc layer
+    git commit --allow-empty -qm layer
+    git_worktree_list > "$tmp/lineage-list"
+    grep -q -- '-> unknown' "$tmp/lineage-list"
+    [[ "$(git_worktree_parent)" == foundation ]]
+    [[ "$(git_worktree_parent foundation)" == release ]]
+    ! git config --get git-town-branch.layer.parent
+
+    git branch equally-close foundation
+    if GIT_WORKTREE_STACK=plain git_worktree_sync --no-push > "$tmp/ambiguous-parent" 2>&1; then
+        print -u2 'expected ambiguous ancestry to block sync'
+        exit 1
+    fi
+    grep -q "Cannot infer the parent of 'layer'" "$tmp/ambiguous-parent"
+    git branch -d equally-close >/dev/null
+    GIT_WORKTREE_STACK=plain git_worktree_sync --dry-run --no-push || exit 1
+    ! git config --get git-town-branch.layer.parent
+    GIT_WORKTREE_STACK=plain git_worktree_sync --no-push || exit 1
+    [[ "$(git config git-town-branch.layer.parent)" == foundation ]]
+    git config git-town-branch.foundation.parent layer
+    if git_worktree_parent layer > "$tmp/cyclic-lineage" 2>&1; then
+        print -u2 'expected cyclic lineage to block resolution'
+        exit 1
+    fi
+    grep -q 'Cycle in branch lineage' "$tmp/cyclic-lineage"
+    git config git-town-branch.foundation.parent release
+
+    git config --unset git-town-branch.layer.parent
+    git branch pr-base release
+    git config git-town-branch.pr-base.parent release
+    git() {
+        if [[ "$*" == 'remote get-url origin' ]]; then
+            print git@github.com:test/lineage.git
+        else
+            command git "$@"
+        fi
+    }
+    gh() {
+        [[ "$*" == 'pr list --repo test/lineage --head layer --state open --json '* ]] || return 1
+        print '[{"isCrossRepository":true,"baseRefName":"fork-base"},{"isCrossRepository":false,"baseRefName":"pr-base"}]' \
+            | jq -r "${argv[-1]}"
+    }
+    [[ "$(git_worktree_parent layer)" == pr-base ]]
+
+    print '{"stacks":[{"trunk":{"branch":"release"},"branches":[{"branch":"foundation"},{"branch":"layer"}]}]}' > .git/gh-stack
+    [[ "$(GIT_WORKTREE_STACK=plain git_worktree_parent layer)" == foundation ]]
+    git config git-town-branch.layer.parent release
+    if GIT_WORKTREE_STACK=plain git_worktree_sync --no-push > "$tmp/conflicting-parent" 2>&1; then
+        print -u2 'expected conflicting sources to block sync'
+        exit 1
+    fi
+    grep -q "Conflicting parents for 'layer'" "$tmp/conflicting-parent"
+    [[ "$(git config git-town-branch.layer.parent)" == release ]]
+
+    _GW_HAS_GHSTACK=yes
+    rm .git/gh-stack
+    GIT_WORKTREE_STACK=auto git_worktree_sync --dry-run --no-push > "$tmp/auto-backend" 2>&1 || exit 1
+    grep -q 'Backend: ghstack' "$tmp/auto-backend"
+    mkdir "$tmp/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/git-town"
+    chmod +x "$tmp/bin/git-town"
+    export PATH="$tmp/bin:$PATH"
+    git config git-town.main-branch release
+    GIT_WORKTREE_STACK=auto git_worktree_sync --dry-run --no-push > "$tmp/configured-backend" 2>&1 || exit 1
+    grep -q 'Backend: town' "$tmp/configured-backend"
+)
+print 'worktree automatic lineage and backend selection: ok'
