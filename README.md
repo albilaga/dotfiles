@@ -57,11 +57,16 @@ make rex        # Install Rex's Pi skill with automatic session naming
 make pi         # Install pi coding agent configs, packages, and settings
 ```
 
-`make pi` installs all [Addy Osmani Agent Skills](https://github.com/addyosmani/agent-skills)
+`make pi` installs [Matt Pocock's skills](https://github.com/mattpocock/skills)
 for Pi with `gh skills install`, overwriting existing skills with matching names.
-Run `gh auth login` first to avoid GitHub API rate limits.
-The `update` command refreshes GitHub-managed skills. Pack-level reference
-checklists are available in the upstream repository, not in the skill installs.
+After a successful install, it removes user-scope Pi skills sourced from Addy
+Osmani's pack. Run `make pi-skills` to migrate without reinstalling Pi packages.
+Run `gh auth login` first to avoid GitHub API rate limits. The `update` command
+refreshes GitHub-managed skills.
+
+In Pi, run `/skill:setup-matt-pocock-skills` once per project that uses Matt's
+engineering workflow. Use `/pr` for this setup's stacked PR workflow;
+`/skill:pr` is Matt's PR-writing guide.
 
 Install Rex separately and put its `rex` CLI on `PATH` to let `make rex` and
 `make pi` set up its Pi skill; without the CLI they skip that step with a note.

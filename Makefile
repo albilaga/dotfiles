@@ -45,9 +45,16 @@ pi-packages:
 	done
 	gh extension list | grep -q '^gh stack[[:space:]]' || gh extension install github/gh-stack
 	test -f $(HOME)/.pi/agent/skills/gh-stack/SKILL.md || gh skill install github/gh-stack gh-stack --agent pi --scope user
-	gh skills install addyosmani/agent-skills --all --force --agent pi --scope user
 
-pi: pi-packages rex
+pi-skills:
+	gh skills install mattpocock/skills --all --force --agent pi --scope user
+	@paths=$$(gh skill list --agent pi --scope user --json path,sourceURL \
+		--jq '.[] | select(.sourceURL == "https://github.com/addyosmani/agent-skills") | .path') && \
+	printf '%s\n' "$$paths" | while IFS= read -r path; do \
+		[ -z "$$path" ] || rm -rf -- "$$path" || exit 1; \
+	done
+
+pi: pi-packages pi-skills rex
 	mkdir -p $(HOME)/.pi/agent/prompts $(HOME)/.pi/agent/extensions $(HOME)/.pi/agent/skills
 	rm -f $(HOME)/.pi/agent/extensions/herdr-agent-state.ts
 	cp $(DOTFILE_PATH)/pi/settings.json $(HOME)/.pi/agent/settings.json.tmp
@@ -62,4 +69,4 @@ pi: pi-packages rex
 	done
 
 all: git zsh config zed rex pi
-.PHONY: all git zsh config zed rex pi pi-packages
+.PHONY: all git zsh config zed rex pi pi-packages pi-skills
