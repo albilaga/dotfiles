@@ -42,6 +42,7 @@ the Git operation.
 
 - `--no-push`: integrate parents locally without pushing. Use before review or PR preparation.
 - `--link`: publish multi-branch chain through `gh stack link`; pushes branches and creates missing PRs.
+- `--link-reviewed <snapshot>`: sync locally, then link only if the chain and commit IDs still match the snapshot and the default branch matches `origin`. Use this for reviewed stacks.
 - `--all`: sync every worktree.
 - `--dry-run`: show plan only.
 - `--rebase` / `--merge`: override backend default strategy.
@@ -64,6 +65,6 @@ Never run `gh stack add`, `gh stack sync`, or `gh stack rebase` in this layout. 
 2. Run `gwsync --no-push` from top branch before reviewing. Stop on conflicts, skips, or failure.
 3. Review each layer with `git diff <immediate-parent>...<branch>` only.
 4. Direct branch: push and create PR with that parent as base.
-5. Multi-branch stack: run `gwsync --link` from top branch. Verify created PR bases and draft state.
+5. Reviewed multi-branch stack: write the pinned branch names and full commit IDs to a temporary file outside the repo, one `branch<TAB>commit` line per branch, default branch first and then bottom to top. From the top worktree, run `zsh -ic 'gwsync --link-reviewed "$1"' zsh /absolute/path/to/snapshot`. If sync changed the snapshot, re-review and re-test affected layers before publishing. Verify created PR heads, bases, and draft state.
 
 Do not manually force-push. `gwsync` owns required `--force-with-lease` pushes after rebases.

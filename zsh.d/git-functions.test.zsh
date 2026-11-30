@@ -289,3 +289,72 @@ print 'gwsync merged-parent retargeting and boundary recovery: ok'
     _gw_is_merged_into main main https://github.com/test/reused.git
 )
 print 'gwsync recreated branch merge detection: ok'
+
+# A sync that changes reviewed commits must not push even its first layer.
+(
+    git init --bare --initial-branch=main "$tmp/review-origin.git" >/dev/null
+    git init --initial-branch=main "$tmp/review" >/dev/null
+    cd "$tmp/review"
+    git config user.name 'Worktree Test'
+    git config user.email 'worktree-test@example.invalid'
+    git remote add origin "$tmp/review-origin.git"
+    git commit --allow-empty -qm main
+    git push -qu origin main
+    git worktree add -qb bottom "$tmp/review-bottom" main
+    print bottom > "$tmp/review-bottom/bottom.txt"
+    git -C "$tmp/review-bottom" add bottom.txt
+    git -C "$tmp/review-bottom" commit -qm bottom
+    git worktree add -qb top "$tmp/review-top" bottom
+    print top > "$tmp/review-top/top.txt"
+    git -C "$tmp/review-top" add top.txt
+    git -C "$tmp/review-top" commit -qm top
+    git push -qu origin bottom top
+    git config git-town-branch.bottom.parent main
+    git config git-town-branch.top.parent bottom
+    export GIT_WORKTREE_STACK=ghstack
+    _GW_HAS_GHSTACK=yes
+    link_calls="$tmp/link-calls"
+    gh() {
+        [[ "$*" == 'stack link --remote origin --base main bottom top' ]] || return 1
+        print linked >> "$link_calls"
+    }
+    save_reviewed_stack() {
+        local branch
+        for branch in main bottom top; do
+            printf '%s\t%s\n' "$branch" "$(git rev-parse "refs/heads/$branch")"
+        done > "$tmp/reviewed-stack"
+    }
+    save_reviewed_stack
+    (cd "$tmp/review-top" && git_worktree_sync --link-reviewed "$tmp/reviewed-stack") || exit 1
+    [[ "$(< "$link_calls")" == linked ]]
+    rm "$link_calls"
+
+    print updated > main.txt
+    git add main.txt
+    git commit -qm 'advance main after review'
+    git push -q origin main
+    remote_heads=$(git ls-remote origin refs/heads/bottom refs/heads/top)
+    if (cd "$tmp/review-top" && git_worktree_sync --link-reviewed "$tmp/reviewed-stack"); then
+        print -u2 'expected stale review to block publication'
+        exit 1
+    fi
+    git merge-base --is-ancestor main top
+    [[ ! -e "$link_calls" ]]
+    [[ "$(git ls-remote origin refs/heads/bottom refs/heads/top)" == "$remote_heads" ]]
+
+    save_reviewed_stack
+    (cd "$tmp/review-top" && git_worktree_sync --link-reviewed "$tmp/reviewed-stack") || exit 1
+    [[ "$(< "$link_calls")" == linked ]]
+    rm "$link_calls"
+
+    git commit --allow-empty -qm 'local main is ahead of origin'
+    (cd "$tmp/review-top" && git_worktree_sync --no-push) || exit 1
+    save_reviewed_stack
+    if (cd "$tmp/review-top" && git_worktree_sync --link-reviewed "$tmp/reviewed-stack"); then
+        print -u2 'expected unpublished default branch commit to block publication'
+        exit 1
+    fi
+    [[ ! -e "$link_calls" ]]
+    [[ "$(git ls-remote origin refs/heads/bottom refs/heads/top)" == "$remote_heads" ]]
+)
+print 'gwsync reviewed stack publication: ok'

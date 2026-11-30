@@ -1101,13 +1101,20 @@ git_worktree_cleanup() {
 # Order is always trunk -> bottom -> top, so each branch integrates a parent
 # that is already up to date.
 git_worktree_sync() {
-    local all=0 dry=0 do_push=1 link=0 strategy=""
+    local all=0 dry=0 do_push=1 link=0 strategy="" reviewed_file=""
     while (( $# )); do
         case "$1" in
             -a|--all)     all=1 ;;
             -n|--dry-run) dry=1 ;;
             --no-push)    do_push=0 ;;
             -l|--link)    link=1 ;;
+            --link-reviewed)
+                if (( $# < 2 )) || [[ ! -f "$2" || ! -r "$2" ]]; then
+                    _gw_error "--link-reviewed requires a readable snapshot file."
+                    return 1
+                fi
+                reviewed_file="$2"
+                shift ;;
             --rebase)     strategy=rebase ;;
             --merge)      strategy=merge ;;
             -h|--help)
@@ -1119,6 +1126,9 @@ gwsync [options] - sync worktree branches with their parent, up to main/master
       --no-push   do not push anything
   -l, --link      publish the chain as a GitHub stack (gh stack link);
                   pushes and CREATES PRs for branches that have none
+      --link-reviewed <file>
+                  sync locally, then link only if the verified snapshot matches
+                  (one branch<TAB>commit row per branch, default through top)
       --rebase    integrate the parent by rebasing (default: ghstack/plain)
       --merge     integrate the parent by merging  (default: town)
 EOF
@@ -1137,6 +1147,13 @@ EOF
     remote_url=$(git remote get-url origin 2>/dev/null || echo "")
     default_branch=$(_gw_get_default_branch "$remote_url")
     backend="$(_gw_stack_backend)"
+    if [[ -n "$reviewed_file" ]]; then
+        if (( all || dry || ! do_push )) || [[ "$backend" != ghstack || -z "$remote_url" ]]; then
+            _gw_error "--link-reviewed requires origin and ghstack; do not combine it with --all, --dry-run, or --no-push."
+            return 1
+        fi
+        do_push=0
+    fi
     [[ -z "$strategy" ]] && { [[ "$backend" == town ]] && strategy=merge || strategy=rebase; }
 
     _gw_info "Backend: $backend   Default branch: $default_branch   Strategy: $strategy"
@@ -1152,7 +1169,11 @@ EOF
         _gw_info "(dry run - nothing will be changed)"
     else
         _gw_info "Fetching..."
-        git fetch --prune >/dev/null 2>&1 || _gw_warning "git fetch failed"
+        if [[ -n "$reviewed_file" ]]; then
+            git fetch --prune origin || return 1
+        else
+            git fetch --prune >/dev/null 2>&1 || _gw_warning "git fetch failed"
+        fi
         _gw_ff_branch "$default_branch"
     fi
 
@@ -1174,6 +1195,10 @@ EOF
             return 1
         fi
         if [[ "$cur" == "$default_branch" ]]; then
+            if [[ -n "$reviewed_file" ]]; then
+                _gw_error "Run --link-reviewed from the top branch of the stack."
+                return 1
+            fi
             _gw_success "On $default_branch - already up to date with origin."
             return 0
         fi
@@ -1440,7 +1465,27 @@ EOF
     # the only one that survives a worktree-per-branch layout -- gh-stack's own
     # docs point to it for branches managed by another tool. It PUSHES and
     # CREATES PRs, so it stays opt-in behind --link.
-    if (( link && failed == 0 && dry == 0 )); then
+    if [[ -n "$reviewed_file" ]] && (( ! failed && ! skipped )); then
+        local -a publish_chain snapshot
+        local tip remote_base
+        publish_chain=("$default_branch" "${active_queue[@]}")
+        if (( ${#active_queue} < 2 )) \
+           || [[ "$(_gw_branch_chain "$cur" "$backend" "$default_branch")" != "${(F)publish_chain}" ]]; then
+            _gw_error "Stack lineage changed or has fewer than two layers; nothing pushed. Review and test again."
+            return 1
+        fi
+        remote_base=$(git ls-remote --exit-code origin "refs/heads/$default_branch") || return 1
+        for b in "${publish_chain[@]}"; do
+            tip=$(git rev-parse --verify "refs/heads/$b") || return 1
+            snapshot+=("$b"$'\t'"$tip")
+        done
+        if ! diff -u -- "$reviewed_file" <(printf '%s\n' "${snapshot[@]}") >&2 \
+           || [[ "${snapshot[1]}" != "$default_branch"$'\t'"${remote_base%%$'\t'*}" ]]; then
+            _gw_error "Reviewed heads or base changed; nothing pushed. Review and test again."
+            return 1
+        fi
+        gh stack link --remote origin --base "$default_branch" "${active_queue[@]}" || return 1
+    elif (( link && ! failed && ! skipped && ! dry )); then
         echo >&2
         if [[ "$backend" != ghstack ]]; then
             _gw_warning "--link needs the ghstack backend (GitHub remote + gh stack); skipping."
