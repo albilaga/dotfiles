@@ -18,7 +18,7 @@ zsh -ic 'gwparent'
 zsh -ic 'gwsync --no-push'
 ```
 
-Run from target worktree. Stop on nonzero status; `gwsync` returns nonzero when any branch fails or is skipped.
+Run from the target worktree. Stop if sync returns nonzero (a branch failed or was skipped). For publication failures during `/pr`, follow its recovery step.
 
 Use one Rex session per project (`rex new Project -c /path/to/repo`). Inside Rex
 (`REX_SESSION` set), `gwa` and `gws` open or focus a worktree tab in that same
@@ -69,12 +69,12 @@ Backend selection is separate: `GIT_WORKTREE_STACK=auto|ghstack|town|plain`. Aut
 
 Use `gwa` to create branches and `gwsync` to integrate parents. Avoid `gh stack add`, `gh stack sync`, and `gh stack rebase` here: cascading checkouts can fail when sibling branches are already checked out. Use `gwsync` to publish instead of calling `gh stack link` directly.
 
-## PR workflow
+## Reviewed stack snapshots
 
-1. Run `gwsync --no-push` from the top branch before reviewing. It resolves lineage before integrating changes. Stop on conflicts, skips, or failure; ask for confirmation if lineage is ambiguous.
-2. Use `gwparent` after sync to read the current branch's immediate parent. For other layers, pass the branch name explicitly.
-3. Review each layer with `git diff <immediate-parent>...<branch>` only.
-4. Direct branch: push and create PR with that parent as base.
-5. Reviewed multi-branch stack: write the pinned branch names and full commit IDs to a temporary file outside the repo, one `branch<TAB>commit` line per branch, default branch first and then bottom to top. From the top worktree, run `zsh -ic 'gwsync --link-reviewed "$1"' zsh /absolute/path/to/snapshot`. If sync changed the snapshot, re-review and re-test affected layers before publishing. Verify created PR heads, bases, and draft state.
+Use `/pr` for the review, verification, and draft publication workflow. For `gwsync --link-reviewed`, put the pinned branches and full commit IDs in a temporary file outside the repo: one `branch<TAB>commit` line per branch, default branch first, then bottom to top. Run from the top worktree:
 
-Do not manually force-push. `gwsync` owns required `--force-with-lease` pushes after rebases.
+```sh
+zsh -ic 'gwsync --link-reviewed "$1"' zsh /absolute/path/to/snapshot
+```
+
+`gwsync` owns required `--force-with-lease` pushes after rebases. Do not manually force-push.
