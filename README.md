@@ -57,6 +57,8 @@ make rex        # Install Rex's Pi skill with automatic session naming
 make pi         # Install pi coding agent configs, packages, and settings
 ```
 
+`make pi` checks required tools and runs `make test-pi` before installing packages or changing live Pi settings. Run `make test-pi` on its own to check Pi extensions and Git worktree helpers without network access.
+
 `make pi` installs [Matt Pocock's skills](https://github.com/mattpocock/skills)
 for Pi with `gh skills install`, overwriting existing skills with matching names.
 After a successful install, it removes user-scope Pi skills sourced from Addy

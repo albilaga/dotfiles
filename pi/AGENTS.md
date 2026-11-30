@@ -18,6 +18,7 @@
 
 ## Tests
 
+- Run `make test-pi` from the dotfiles repo root for Pi configuration, extensions, and their Git worktree helpers.
 - Write and run repeatable project tests with assertions through the project's test runner (for example, Gradle or npm) without asking. This includes UI tests that use a browser, physical device, emulator, or simulator.
 - Do not drive a browser or device directly or delegate ad hoc control (for example, clicking with Playwright or tapping with `adb shell input`) unless explicitly requested or called for by `/pr`.
 - Test code behavior, not language, runtime, or framework guarantees.
