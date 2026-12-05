@@ -36,41 +36,42 @@ class RexTests(unittest.TestCase):
             rex.chmod(0o755)
             worktree = str(Path(directory) / "repo with 'quotes'/feature")
             Path(worktree).mkdir(parents=True)
-            listing = ["window", "ls", "-s", "session:project", "--json"]
+            listing = ["window", "ls", "-s", "block:self", "--json"]
             create = [
-                "window", "new", "-s", "session:project", "feature", "-c", worktree, "--json"
+                "window", "new", "-s", "block:self", "feature", "-c", worktree, "--focus", "--json"
             ]
-            rename = ["block", "rename", "-s", "session:project", "block:new", worktree]
-            for session, windows, fail, expected in (
+            rename = ["block", "rename", "-s", "block:self", "block:new", worktree]
+            focus = ["focus", "-s", "block:self", "window:existing"]
+            for block, windows, fail, expected in (
                 ("", {"windows": []}, "0", []),
-                ("session:project", {"windows": []}, "0", [listing, create, rename]),
+                ("block:self", {"windows": []}, "0", [listing, create, rename]),
                 (
-                    "session:project",
+                    "block:self",
                     {"windows": [{"label": "feature", "window_id": "window:existing",
                                   "layers": [{"blocks": [{"label": worktree}]}]}]},
                     "0",
-                    [listing, ["focus", "-s", "session:project", "window:existing"]],
+                    [listing, focus],
                 ),
                 (
-                    "session:project",
+                    "block:self",
                     {"windows": [
                         {"label": "/other/feature", "window_id": "window:other"},
                         {"label": worktree, "window_id": "window:existing"},
                     ]},
                     "0",
-                    [listing, ["focus", "-s", "session:project", "window:existing"]],
+                    [listing, focus],
                 ),
-                ("session:project", {"windows": []}, "ls", [listing]),
-                ("session:project", {"windows": []}, "new", [listing, create]),
+                ("block:self", {"windows": []}, "ls", [listing]),
+                ("block:self", {"windows": []}, "new", [listing, create]),
                 (
-                    "session:project",
+                    "block:self",
                     {"windows": [{"label": worktree, "window_id": "window:existing"}]},
                     "focus",
-                    [listing, ["focus", "-s", "session:project", "window:existing"]],
+                    [listing, focus],
                 ),
-                ("session:project", {}, "0", [listing]),
+                ("block:self", {}, "0", [listing]),
             ):
-                with self.subTest(session=session, windows=windows, fail=fail):
+                with self.subTest(block=block, windows=windows, fail=fail):
                     log.unlink(missing_ok=True)
                     subprocess.run(
                         ["zsh", "-f", "-e", "-c",
@@ -79,7 +80,8 @@ class RexTests(unittest.TestCase):
                         env={
                             **os.environ,
                             "PATH": f"{directory}:{os.environ['PATH']}",
-                            "REX_SESSION": session,
+                            "REX_SESSION": "",
+                            "REX_BLOCK": block,
                             "REX_TEST_LOG": str(log),
                             "REX_TEST_WINDOWS": json.dumps(windows),
                             "REX_TEST_FAIL": fail,
@@ -90,8 +92,8 @@ class RexTests(unittest.TestCase):
                     self.assertEqual(calls, expected)
 
     def test_gwa_and_gws_preserve_source_directory_only_inside_rex(self):
-        for session in ("", "session:project"):
-            with self.subTest(session=session), tempfile.TemporaryDirectory() as directory:
+        for block in ("", "block:self"):
+            with self.subTest(block=block), tempfile.TemporaryDirectory() as directory:
                 repo = Path(directory).resolve() / "repo"
                 subprocess.run(["git", "init", "--initial-branch=main", str(repo)], check=True, capture_output=True)
                 subprocess.run(
@@ -122,7 +124,7 @@ class RexTests(unittest.TestCase):
                             existing) git_worktree_add feature ;;
                             switch) git_worktree_switch ;;
                         esac
-                        if [[ -n "$REX_SESSION" ]]; then
+                        if [[ -n "$REX_BLOCK" ]]; then
                             [[ "$PWD" == "$source_dir" ]]
                             [[ "$(git branch --show-current)" == main ]]
                         else
@@ -131,7 +133,7 @@ class RexTests(unittest.TestCase):
                         fi
                     done
                     ''', "zsh", str(ROOT / "zsh.d/git-functions.zsh"), str(repo)],
-                    env={**os.environ, "REX_SESSION": session, "GIT_WORKTREE_STACK": "plain"},
+                    env={**os.environ, "REX_SESSION": "", "REX_BLOCK": block, "GIT_WORKTREE_STACK": "plain"},
                     check=True, capture_output=True, text=True,
                 )
 
@@ -167,18 +169,18 @@ class RexTests(unittest.TestCase):
                 _gw_rex_update_tab_title
                 cd "$2"
                 git switch feature/login
-                REX_SESSION='' _gw_rex_update_tab_title
+                REX_BLOCK='' _gw_rex_update_tab_title
                 ''', "zsh", str(ROOT / "zsh.d/git-functions.zsh"), str(repo)],
-                env={**os.environ, "REX_SESSION": "session:project", "REX_BLOCK": "block:self", "REX_TEST_LOG": str(log)},
+                env={**os.environ, "REX_SESSION": "", "REX_BLOCK": "block:self", "REX_TEST_LOG": str(log)},
                 check=True, capture_output=True, text=True,
             )
             self.assertEqual(log.read_text().splitlines(), [
-                "block inspect -s session:project block:self --json",
-                f"block rename -s session:project block:self {repo}",
-                "window rename -s session:project window:self login",
-                "block inspect -s session:project block:self --json",
-                f"block rename -s session:project block:self {repo}",
-                "window rename -s session:project window:self next",
+                "block inspect -s block:self block:self --json",
+                f"block rename -s block:self block:self {repo}",
+                "window rename -s block:self window:self login",
+                "block inspect -s block:self block:self --json",
+                f"block rename -s block:self block:self {repo}",
+                "window rename -s block:self window:self next",
             ])
 
     def test_update_refreshes_rex_skill_on_both_platforms(self):

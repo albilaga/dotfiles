@@ -21,7 +21,7 @@ zsh -ic 'gwsync --no-push'
 Run from the target worktree. Stop if sync returns nonzero (a branch failed or was skipped). For publication failures during `/pr`, follow its recovery step.
 
 Use one Rex session per project (`rex new Project -c /path/to/repo`). Inside Rex
-(`REX_SESSION` set), `gwa` and `gws` open or focus a worktree tab in that same
+(`REX_BLOCK` set), `gwa` and `gws` open or focus a worktree tab in that same
 session without changing the original shell's directory or branch. To run more
 commands in the target worktree, use its tab or explicitly `cd` there; do not
 assume `gwa`/`gws` changed the invoking shell. Rex calls tabs "windows".
