@@ -708,7 +708,7 @@ _gw_drop_lineage() {
 
 # Rex switches tabs, not this shell's directory; failures must never block Git.
 _gw_open_worktree() {
-    local wt_path="$1" windows window_id branch created block_id
+    local wt_path="$1" windows window_id branch created block_id session_id client_id
     if [[ -z "${REX_BLOCK:-}" ]]; then
         cd "$wt_path"
         return $?
@@ -725,10 +725,17 @@ _gw_open_worktree() {
         branch=$(git -C "$wt_path" branch --show-current 2>/dev/null) || branch=""
         [[ -n "$branch" ]] || branch="${wt_path:t}"
         created=$(rex window new -s "$REX_BLOCK" "${branch##*/}" -c "$wt_path" --focus --json 2>/dev/null) || return 0
-        block_id=$(print -r -- "$created" | jq -er '.block_ids[0] // empty' 2>/dev/null) || return 0
-        rex block rename -s "$REX_BLOCK" "$block_id" "$wt_path" >/dev/null 2>&1 || return 0
+        window_id=$(print -r -- "$created" | jq -er '.window_id // empty' 2>/dev/null) || return 0
+        if block_id=$(print -r -- "$created" | jq -er '.block_ids[0] // empty' 2>/dev/null); then
+            rex block rename -s "$REX_BLOCK" "$block_id" "$wt_path" >/dev/null 2>&1 || true
+        fi
     fi
-    return 0
+    # Server focus doesn't necessarily switch the tab visible in Rex.app.
+    session_id=$(print -r -- "$windows" | jq -er '.session_id // empty' 2>/dev/null) || return 0
+    client_id=$(rex client ls -s "$REX_BLOCK" --json 2>/dev/null | jq -er \
+        '[.clients[] | select(.info.kind == "app")] | if length == 1 then .[0].client_id else empty end' \
+        2>/dev/null) || return 0
+    rex -C "$client_id" do session.select "session_id=$session_id" "window_id=$window_id" >/dev/null 2>&1 || true
 }
 
 _gw_rex_update_tab_title() {

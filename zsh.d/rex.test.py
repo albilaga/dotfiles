@@ -27,9 +27,13 @@ class RexTests(unittest.TestCase):
                 "with open(os.environ['REX_TEST_LOG'], 'a') as log:\n"
                 "    log.write(json.dumps(args) + '\\n')\n"
                 "if args[:2] == ['window', 'ls']:\n"
-                "    print(os.environ['REX_TEST_WINDOWS'])\n"
+                "    windows = json.loads(os.environ['REX_TEST_WINDOWS'])\n"
+                "    print(json.dumps(dict(windows, session_id='session:project')))\n"
                 "if args[:2] == ['window', 'new']:\n"
-                "    print(json.dumps({'block_ids': ['block:new']}))\n"
+                "    print(json.dumps({'window_id': 'window:new', 'block_ids': ['block:new']}))\n"
+                "if args[:2] == ['client', 'ls']:\n"
+                "    clients = [{'client_id': 'client:mac', 'info': {'kind': 'app'}}]\n"
+                "    print(json.dumps({'clients': clients * (2 if os.environ['REX_TEST_FAIL'] == 'ambiguous' else 1)}))\n"
                 "operation = args[1] if args[0] == 'window' else args[0]\n"
                 "sys.exit(1 if os.environ.get('REX_TEST_FAIL') == operation else 0)\n"
             )
@@ -42,15 +46,21 @@ class RexTests(unittest.TestCase):
             ]
             rename = ["block", "rename", "-s", "block:self", "block:new", worktree]
             focus = ["focus", "-s", "block:self", "window:existing"]
+            clients = ["client", "ls", "-s", "block:self", "--json"]
+            select = ["-C", "client:mac", "do", "session.select", "session_id=session:project"]
             for block, windows, fail, expected in (
                 ("", {"windows": []}, "0", []),
-                ("block:self", {"windows": []}, "0", [listing, create, rename]),
+                ("block:self", {"windows": []}, "0",
+                 [listing, create, rename, clients, [*select, "window_id=window:new"]]),
+                ("block:self", {"windows": []}, "ambiguous", [listing, create, rename, clients]),
+                ("block:self", {"windows": []}, "-C",
+                 [listing, create, rename, clients, [*select, "window_id=window:new"]]),
                 (
                     "block:self",
                     {"windows": [{"label": "feature", "window_id": "window:existing",
                                   "layers": [{"blocks": [{"label": worktree}]}]}]},
                     "0",
-                    [listing, focus],
+                    [listing, focus, clients, [*select, "window_id=window:existing"]],
                 ),
                 (
                     "block:self",
@@ -59,7 +69,7 @@ class RexTests(unittest.TestCase):
                         {"label": worktree, "window_id": "window:existing"},
                     ]},
                     "0",
-                    [listing, focus],
+                    [listing, focus, clients, [*select, "window_id=window:existing"]],
                 ),
                 ("block:self", {"windows": []}, "ls", [listing]),
                 ("block:self", {"windows": []}, "new", [listing, create]),
