@@ -337,9 +337,8 @@ if type atuin &> /dev/null; then
   eval "$(atuin init zsh)"
 fi
 
-# jenv
+# jenv: run `jenv enable-plugin export` once on a new machine, not at startup.
 eval "$(jenv init -)"
-jenv enable-plugin export
 
 # Added by Kiri: its docker and kiri commands (kiri setup --uninstall removes this)
 case ":$PATH:" in *":$HOME/.kiri/bin:"*) ;; *) export PATH="$PATH:$HOME/.kiri/bin" ;; esac
