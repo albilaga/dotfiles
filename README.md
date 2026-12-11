@@ -53,27 +53,35 @@ make git      # Install git configs only
 make zsh      # Install zsh configs only
 make config   # Install application configs only
 make zed        # Install Zed editor settings only
-make rex        # Install Rex's Pi skill with automatic session naming
-make pi         # Install pi coding agent configs, packages, and settings
+make rex         # Install Rex's shared skill with automatic session naming
+make agent-skills # Install shared skills without setting up Pi
+make pi          # Install Pi config, packages, and shared skills
 ```
 
 `make pi` checks required tools and runs `make test-pi` before installing packages or changing live Pi settings. Run `make test-pi` on its own to check Pi extensions and Git worktree helpers without network access.
 
-`make pi` installs [Matt Pocock's skills](https://github.com/mattpocock/skills)
-for Pi with `gh skills install`, overwriting existing skills with matching names.
-After a successful install, it removes user-scope Pi skills sourced from Addy
-Osmani's pack. Run `make pi-skills` to migrate without reinstalling Pi packages.
-Run `gh auth login` first to avoid GitHub API rate limits. The `update` command
-refreshes GitHub-managed skills.
+`make agent-skills` installs [Matt Pocock's skills](https://github.com/mattpocock/skills)
+and the `gh-stack` skill with `--agent universal` in `~/.agents/skills`, where Pi
+and other compatible agents can find them. It overwrites matching Matt Pocock
+skills and removes shared user skills sourced from Addy Osmani's pack after the
+install succeeds. Run `gh auth login` first to avoid GitHub API rate limits.
+The `update` command refreshes GitHub-managed skills.
+
+Keep dotfiles-owned skills in `skills/<name>/SKILL.md`. `make migrate-agent-skills`
+links them into `~/.agents/skills` and moves existing standalone Pi skill directories
+there without contacting GitHub. If both locations contain a skill with the same
+name, reconcile them before rerunning. Pi extension packages still manage their
+own bundled skills.
 
 In Pi, run `/skill:setup-matt-pocock-skills` once per project that uses Matt's
 engineering workflow. Use `/pr` for this setup's stacked PR workflow;
 `/skill:pr` is Matt's PR-writing guide.
 
 Install Rex separately and put its `rex` CLI on `PATH` to let `make rex` and
-`make pi` set up its Pi skill; without the CLI they skip that step with a note.
+`make pi` set up its shared skill; without the CLI they skip that step with a note.
+Rex's CLI uses `--agent pi` for this setup but writes the skill to `~/.agents/skills`.
 Rex is currently distributed through its beta, not this Brewfile.
-Rex updates through the app; `update` refreshes its Pi skill through `rex skill setup`.
+Rex updates through the app; `update` refreshes its skill through `rex skill setup`.
 
 Use one Rex session per project (`rex new Project -c /path/to/repo`). Inside that
 session, `gwa` and `gws` open or focus a tab for the selected worktree, leaving

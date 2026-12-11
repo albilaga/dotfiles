@@ -34,7 +34,7 @@ rex:
 	@if command -v rex >/dev/null 2>&1; then \
 		rex skill setup --agent pi --session-naming; \
 	else \
-		echo "rex not on PATH: skipping Rex Pi skill setup"; \
+		echo "rex not on PATH: skipping Rex skill setup"; \
 	fi
 
 pi-packages:
@@ -45,11 +45,45 @@ pi-packages:
 		printf '%s\n' "$$installed" | grep -Fq "  $$package" || pi install "$$package" || exit $$?; \
 	done
 	gh extension list | grep -q '^gh stack[[:space:]]' || gh extension install github/gh-stack
-	test -f $(HOME)/.pi/agent/skills/gh-stack/SKILL.md || gh skill install github/gh-stack gh-stack --agent pi --scope user
 
-pi-skills:
-	gh skills install mattpocock/skills --all --force --agent pi --scope user
-	@paths=$$(gh skill list --agent pi --scope user --json path,sourceURL \
+migrate-agent-skills:
+	mkdir -p "$(HOME)/.agents/skills"
+	@set -e; for dir in "$(DOTFILE_PATH)"/skills/*; do \
+		name=$$(basename "$$dir"); \
+		shared="$(HOME)/.agents/skills/$$name"; \
+		legacy="$(HOME)/.pi/agent/skills/$$name"; \
+		if [ "$$(readlink "$$shared")" != "$$dir" ]; then \
+			if [ -e "$$shared" ] || [ -L "$$shared" ]; then \
+				echo "Skill already exists: $$shared. Reconcile it with $$dir and rerun." >&2; \
+				exit 1; \
+			fi; \
+			ln -s "$$dir" "$$shared"; \
+		fi; \
+		if [ "$$(readlink "$$legacy")" = "$(DOTFILE_PATH)/pi/skills/$$name" ]; then \
+			rm "$$legacy"; \
+		fi; \
+	done
+	@set -e; for skill in "$(HOME)"/.pi/agent/skills/*; do \
+		[ -f "$$skill/SKILL.md" ] || continue; \
+		shared="$(HOME)/.agents/skills/$$(basename "$$skill")"; \
+		if [ -e "$$shared" ] || [ -L "$$shared" ]; then \
+			echo "Skill exists in both locations: $$skill and $$shared. Reconcile them and rerun." >&2; \
+			exit 1; \
+		fi; \
+		if [ -L "$$skill" ]; then \
+			target=$$(readlink "$$skill"); \
+			case "$$target" in /*) ;; *) target=$$(dirname "$$skill")/$$target ;; esac; \
+			ln -s "$$target" "$$shared"; \
+			rm "$$skill"; \
+		else \
+			mv "$$skill" "$$shared"; \
+		fi; \
+	done
+
+agent-skills: migrate-agent-skills
+	test -f "$(HOME)/.agents/skills/gh-stack/SKILL.md" || gh skill install github/gh-stack gh-stack --agent universal --scope user
+	gh skills install mattpocock/skills --all --force --agent universal --scope user
+	@paths=$$(gh skill list --agent universal --scope user --json path,sourceURL \
 		--jq '.[] | select(.sourceURL == "https://github.com/addyosmani/agent-skills") | .path') && \
 	printf '%s\n' "$$paths" | while IFS= read -r path; do \
 		[ -z "$$path" ] || rm -rf -- "$$path" || exit 1; \
@@ -58,6 +92,7 @@ pi-skills:
 test-pi:
 	node pi/tests/block-openrouter-openai.mjs
 	zsh zsh.d/git-functions.test.zsh
+	sh tests/agent-skills.test.sh
 
 pi:
 	@for tool in git node npm gh jq zsh; do \
@@ -67,9 +102,9 @@ pi:
 	@jq -e '.packages | type == "array" and all(.[]; type == "string")' "$(DOTFILE_PATH)/pi/settings.json" >/dev/null
 	$(MAKE) -C "$(DOTFILE_PATH)" test-pi
 	$(MAKE) pi-packages
-	$(MAKE) pi-skills
+	$(MAKE) agent-skills
 	$(MAKE) rex
-	mkdir -p "$(HOME)/.pi/agent/prompts" "$(HOME)/.pi/agent/extensions" "$(HOME)/.pi/agent/skills"
+	mkdir -p "$(HOME)/.pi/agent/prompts" "$(HOME)/.pi/agent/extensions"
 	rm -f "$(HOME)/.pi/agent/extensions/herdr-agent-state.ts"
 	cp "$(DOTFILE_PATH)/pi/settings.json" "$(HOME)/.pi/agent/settings.json.tmp"
 	mv "$(HOME)/.pi/agent/settings.json.tmp" "$(HOME)/.pi/agent/settings.json"
@@ -78,9 +113,6 @@ pi:
 	rm -f "$(HOME)/.pi/workflows/model-tiers.json"
 	ln -sf "$(DOTFILE_PATH)/pi/AGENTS.md" "$(HOME)/.pi/agent/AGENTS.md"
 	ln -sf "$(DOTFILE_PATH)"/pi/prompts/*.md "$(HOME)/.pi/agent/prompts/"
-	for dir in "$(DOTFILE_PATH)"/pi/skills/*; do \
-		ln -sfn "$$dir" "$(HOME)/.pi/agent/skills/$$(basename "$$dir")" || exit $$?; \
-	done
 
 all: git zsh config zed pi
-.PHONY: all git zsh config zed rex pi pi-packages pi-skills test-pi
+.PHONY: all git zsh config zed rex pi pi-packages agent-skills migrate-agent-skills test-pi
