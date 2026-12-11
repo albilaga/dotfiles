@@ -58,10 +58,9 @@ agent-skills:
 			ln -s "$$dir" "$$shared"; \
 		fi; \
 	done
-	@set -e; while read -r repo skill || [ -n "$$repo" ]; do \
+	@set -e; while read -r repo || [ -n "$$repo" ]; do \
 		case "$$repo" in ''|\#*) continue ;; esac; \
-		if [ -z "$$skill" ]; then echo "Missing skill path for $$repo in agent-skills.txt" >&2; exit 1; fi; \
-		gh skills install "$$repo" "$$skill" --force --agent universal --scope user </dev/null; \
+		gh skills install "$$repo" --all --force --agent universal --scope user </dev/null; \
 	done < "$(DOTFILE_PATH)/agent-skills.txt"
 
 test-pi:

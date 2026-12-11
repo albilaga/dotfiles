@@ -60,10 +60,10 @@ make pi          # Install Pi config, packages, and shared skills
 
 `make pi` checks required tools and runs `make test-pi` before installing packages or changing live Pi settings. Run `make test-pi` on its own to check Pi extensions and Git worktree helpers without network access.
 
-`make agent-skills` installs each GitHub skill listed in `agent-skills.txt` into
-`~/.agents/skills` with `--agent universal`. Edit that file to choose what gets
-installed: one GitHub `owner/repo` and `SKILL.md` path per line. Listed skills
-are overwritten on reinstall; removing a line does not uninstall the skill.
+`make agent-skills` installs all skills from each GitHub repository listed in
+`agent-skills.txt` into `~/.agents/skills` with `--agent universal`. List one
+`owner/repo` per line. Reinstalling picks up new upstream skills and overwrites
+matching installs. Removing a repository from the list does not uninstall its skills.
 Run `gh auth login` first to avoid GitHub API rate limits. The `update` command
 refreshes GitHub-managed skills.
 
