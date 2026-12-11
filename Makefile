@@ -58,17 +58,16 @@ agent-skills:
 			ln -s "$$dir" "$$shared"; \
 		fi; \
 	done
-	test -f "$(HOME)/.agents/skills/gh-stack/SKILL.md" || gh skill install github/gh-stack gh-stack --agent universal --scope user
-	gh skills install mattpocock/skills --all --force --agent universal --scope user
-	@paths=$$(gh skill list --agent universal --scope user --json path,sourceURL \
-		--jq '.[] | select(.sourceURL == "https://github.com/addyosmani/agent-skills") | .path') && \
-	printf '%s\n' "$$paths" | while IFS= read -r path; do \
-		[ -z "$$path" ] || rm -rf -- "$$path" || exit 1; \
-	done
+	@set -e; while read -r repo skill || [ -n "$$repo" ]; do \
+		case "$$repo" in ''|\#*) continue ;; esac; \
+		if [ -z "$$skill" ]; then echo "Missing skill path for $$repo in agent-skills.txt" >&2; exit 1; fi; \
+		gh skills install "$$repo" "$$skill" --force --agent universal --scope user </dev/null; \
+	done < "$(DOTFILE_PATH)/agent-skills.txt"
 
 test-pi:
 	node pi/tests/block-openrouter-openai.mjs
 	zsh zsh.d/git-functions.test.zsh
+	sh tests/agent-skills.test.sh
 
 pi:
 	@for tool in git node npm gh jq zsh; do \

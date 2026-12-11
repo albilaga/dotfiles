@@ -60,12 +60,12 @@ make pi          # Install Pi config, packages, and shared skills
 
 `make pi` checks required tools and runs `make test-pi` before installing packages or changing live Pi settings. Run `make test-pi` on its own to check Pi extensions and Git worktree helpers without network access.
 
-`make agent-skills` installs [Matt Pocock's skills](https://github.com/mattpocock/skills)
-and the `gh-stack` skill with `--agent universal` in `~/.agents/skills`, where Pi
-and other compatible agents can find them. It overwrites matching Matt Pocock
-skills and removes shared user skills sourced from Addy Osmani's pack after the
-install succeeds. Run `gh auth login` first to avoid GitHub API rate limits.
-The `update` command refreshes GitHub-managed skills.
+`make agent-skills` installs each GitHub skill listed in `agent-skills.txt` into
+`~/.agents/skills` with `--agent universal`. Edit that file to choose what gets
+installed: one GitHub `owner/repo` and `SKILL.md` path per line. Listed skills
+are overwritten on reinstall; removing a line does not uninstall the skill.
+Run `gh auth login` first to avoid GitHub API rate limits. The `update` command
+refreshes GitHub-managed skills.
 
 Keep dotfiles-owned skills in `skills/<name>/SKILL.md`. `make agent-skills`
 links them into `~/.agents/skills` and leaves `~/.pi/agent/skills` untouched.
