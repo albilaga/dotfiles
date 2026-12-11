@@ -67,11 +67,9 @@ skills and removes shared user skills sourced from Addy Osmani's pack after the
 install succeeds. Run `gh auth login` first to avoid GitHub API rate limits.
 The `update` command refreshes GitHub-managed skills.
 
-Keep dotfiles-owned skills in `skills/<name>/SKILL.md`. `make migrate-agent-skills`
-links them into `~/.agents/skills` and moves existing standalone Pi skill directories
-there without contacting GitHub. If both locations contain a skill with the same
-name, reconcile them before rerunning. Pi extension packages still manage their
-own bundled skills.
+Keep dotfiles-owned skills in `skills/<name>/SKILL.md`. `make agent-skills`
+links them into `~/.agents/skills` and leaves `~/.pi/agent/skills` untouched.
+Pi extension packages still manage their own bundled skills.
 
 In Pi, run `/skill:setup-matt-pocock-skills` once per project that uses Matt's
 engineering workflow. Use `/pr` for this setup's stacked PR workflow;

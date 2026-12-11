@@ -46,12 +46,10 @@ pi-packages:
 	done
 	gh extension list | grep -q '^gh stack[[:space:]]' || gh extension install github/gh-stack
 
-migrate-agent-skills:
+agent-skills:
 	mkdir -p "$(HOME)/.agents/skills"
 	@set -e; for dir in "$(DOTFILE_PATH)"/skills/*; do \
-		name=$$(basename "$$dir"); \
-		shared="$(HOME)/.agents/skills/$$name"; \
-		legacy="$(HOME)/.pi/agent/skills/$$name"; \
+		shared="$(HOME)/.agents/skills/$$(basename "$$dir")"; \
 		if [ "$$(readlink "$$shared")" != "$$dir" ]; then \
 			if [ -e "$$shared" ] || [ -L "$$shared" ]; then \
 				echo "Skill already exists: $$shared. Reconcile it with $$dir and rerun." >&2; \
@@ -59,28 +57,7 @@ migrate-agent-skills:
 			fi; \
 			ln -s "$$dir" "$$shared"; \
 		fi; \
-		if [ "$$(readlink "$$legacy")" = "$(DOTFILE_PATH)/pi/skills/$$name" ]; then \
-			rm "$$legacy"; \
-		fi; \
 	done
-	@set -e; for skill in "$(HOME)"/.pi/agent/skills/*; do \
-		[ -f "$$skill/SKILL.md" ] || continue; \
-		shared="$(HOME)/.agents/skills/$$(basename "$$skill")"; \
-		if [ -e "$$shared" ] || [ -L "$$shared" ]; then \
-			echo "Skill exists in both locations: $$skill and $$shared. Reconcile them and rerun." >&2; \
-			exit 1; \
-		fi; \
-		if [ -L "$$skill" ]; then \
-			target=$$(readlink "$$skill"); \
-			case "$$target" in /*) ;; *) target=$$(dirname "$$skill")/$$target ;; esac; \
-			ln -s "$$target" "$$shared"; \
-			rm "$$skill"; \
-		else \
-			mv "$$skill" "$$shared"; \
-		fi; \
-	done
-
-agent-skills: migrate-agent-skills
 	test -f "$(HOME)/.agents/skills/gh-stack/SKILL.md" || gh skill install github/gh-stack gh-stack --agent universal --scope user
 	gh skills install mattpocock/skills --all --force --agent universal --scope user
 	@paths=$$(gh skill list --agent universal --scope user --json path,sourceURL \
@@ -92,7 +69,6 @@ agent-skills: migrate-agent-skills
 test-pi:
 	node pi/tests/block-openrouter-openai.mjs
 	zsh zsh.d/git-functions.test.zsh
-	sh tests/agent-skills.test.sh
 
 pi:
 	@for tool in git node npm gh jq zsh; do \
@@ -115,4 +91,4 @@ pi:
 	ln -sf "$(DOTFILE_PATH)"/pi/prompts/*.md "$(HOME)/.pi/agent/prompts/"
 
 all: git zsh config zed pi
-.PHONY: all git zsh config zed rex pi pi-packages agent-skills migrate-agent-skills test-pi
+.PHONY: all git zsh config zed rex pi pi-packages agent-skills test-pi
