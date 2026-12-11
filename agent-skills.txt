@@ -1,3 +1,4 @@
 # One GitHub repository (owner/repo) per line.
 github/gh-stack
 mattpocock/skills
+cloudflare/security-audit-skill
