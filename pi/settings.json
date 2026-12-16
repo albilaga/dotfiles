@@ -11,12 +11,12 @@
   "subagents": {
     "agentOverrides": {
       "scout": { "model": "openrouter/z-ai/glm-5.3-flash" },
-      "delegate": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1017" },
+      "delegate": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1214" },
       "evidence-auditor": { "model": "openai/gpt-6.2-sol" },
-      "researcher": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1017" },
+      "researcher": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1214" },
       "worker": { "model": "openrouter/z-ai/glm-5.3-flash" },
-      "reviewer": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1017" },
-      "oracle": { "model": "openai/gpt-6.2-astra" }
+      "reviewer": { "model": "openrouter/deepseek/deepseek-v4.1-flash-1214" },
+      "oracle": { "model": "openai/gpt-6.3-astra" }
     }
   },
   "defaultTools": ["+codemode"],
