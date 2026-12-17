@@ -30,6 +30,7 @@
     "npm:@pi-archimedes/image-paste",
     "npm:pi-subagents",
     "npm:pi-caveman",
-    "npm:pi-web-access"
+    "npm:pi-web-access",
+    "npm:pi-fzfp"
   ]
 }
